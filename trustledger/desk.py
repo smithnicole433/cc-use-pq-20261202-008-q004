@@ -3,8 +3,8 @@
 import time
 
 from . import history, identity, journal
-from .assessment import comparison, dossier, evaluate, investigation, profiles, recognition, statements
-from .intake import coverage, replay, runs, streams, workload
+from .assessment import comparison, dossier, evaluate, investigation, lineage, profiles, recognition, statements
+from .intake import coverage, joints, replay, runs, streams, workload
 from .store import isolate
 from .values import Fault, canonical, hash_of, number, parse, stop
 
@@ -46,6 +46,7 @@ CALLS = MUTATIONS | {
     "coverage-map": coverage.describe,
     "collector-manifest": coverage.transfer_manifest,
     "profile-delta": comparison.scope_delta,
+    "joint-report": lineage.report,
 }
 
 
@@ -70,7 +71,9 @@ class Desk:
         with self.store.transaction(write=True) as db:
             now = self.at()
             changed = identity.change(db, raw, now, self.audit)
-            records = runs.invalidate_sensor(db, changed["actor"], now, self.audit) if changed["changed"] else []
+            person = identity.peer(db, changed["actor"])
+            records = runs.invalidate_sensor(db, changed["actor"], now, self.audit, person["lab"]) \
+                if changed["changed"] else []
             return changed | {"held": records}
 
     def apply(self, raw):

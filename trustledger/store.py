@@ -53,6 +53,9 @@ CREATE TABLE observations(
  PRIMARY KEY(run,side,specimen),
  FOREIGN KEY(run,side,sequence) REFERENCES segments(run,side,sequence)
 );
+CREATE TABLE joints(
+ run TEXT PRIMARY KEY REFERENCES runs(code), code TEXT NOT NULL, document BLOB NOT NULL, digest TEXT NOT NULL
+);
 CREATE TABLE findings(
  run TEXT NOT NULL REFERENCES runs(code), specimen TEXT NOT NULL, payload BLOB NOT NULL,
  PRIMARY KEY(run,specimen)
@@ -119,7 +122,10 @@ CREATE TRIGGER immutable_findings_before_delete BEFORE DELETE ON findings
 BEGIN SELECT RAISE(ABORT,'frozen finding'); END;
 """
 
-VERSION = 1
+JOINTS = """CREATE TABLE joints(
+ run TEXT PRIMARY KEY REFERENCES runs(code), code TEXT NOT NULL, document BLOB NOT NULL, digest TEXT NOT NULL
+)"""
+VERSION = 2
 
 
 class Store:
@@ -149,8 +155,11 @@ class Store:
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("BEGIN IMMEDIATE")
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in {0, VERSION}:
+            if version not in {0, 1, VERSION}:
                 stop("storage", "数据库版本不受支持")
+            if version == 1:
+                db.execute(JOINTS)
+                db.execute(f"PRAGMA user_version={VERSION}")
             if version == 0:
                 statement = ""
                 for line in SCHEMA.splitlines(keepends=True):

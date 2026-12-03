@@ -16,11 +16,25 @@ def create(db, person, at, raw, audit):
     reason = text(raw["reason"], "重测原因")
     if db.execute("SELECT 1 FROM reruns WHERE original=?", (origin["code"],)).fetchone():
         stop("rerun_exists", "原运行已有接续重测")
+    if "joint" in raw["plan"]:
+        _check_carried(db, origin, raw["plan"]["joint"])
     new = runs.start(db, person, at, raw["plan"], audit)
     db.execute("INSERT INTO reruns VALUES(?,?,?,?,?)", (origin["code"], new["code"], person.code, at, reason))
     audit.record(db, at, origin["lab"], person.code, "rerun_started", origin["code"],
                  {"replacement": new["code"], "reason": reason})
     return {"previous": origin["code"], "new": new, "reason": reason}
+
+
+def _check_carried(db, origin, joint):
+    """重测接入原运行所属的联测，逐跳沿用须由平台核对，而不是把整段路径当成已证明。"""
+    from . import joints
+    prior = joints.stored(db, origin["code"])
+    if not prior:
+        stop("joint", "原运行没有可续接的联测声明")
+    for item in joint.get("carried", []):
+        hop = item.get("hop")
+        if hop and not any(known["code"] == hop for known in prior["hops"]):
+            stop("joint", "重测沿用了原运行未声明的跳")
 
 
 def lineage(db, person, at, raw, audit):

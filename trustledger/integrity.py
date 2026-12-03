@@ -2,7 +2,7 @@
 
 from . import continuity, evidence_chain, identity
 from .assessment import evaluate, investigation, profiles, statements
-from .intake import messages, runs
+from .intake import joints, messages, runs
 from .values import Fault, ZERO, canonical, hash_of, mac, parse, same
 
 
@@ -21,7 +21,8 @@ def inspect(db, audit):
     if sqlite_ok and references:
         crosscheck = (evidence_chain.stored(db),) if activity["valid"] else ()
         for group in (registered(db), frozen_profiles(db), indexed_runs(db), signed(db, audit.key),
-                      continuity.decisions(db, audit.key), continuity.replacements(db), investigation.checked(db, audit.key), alternatives(db)) + crosscheck:
+                      continuity.decisions(db, audit.key), continuity.replacements(db),
+                      investigation.checked(db, audit.key), alternatives(db), declared_joints(db)) + crosscheck:
             try:
                 for item in group:
                     if len(findings) >= 80:
@@ -35,6 +36,26 @@ def inspect(db, audit):
             "sqlite": sqlite_ok, "references": references, "activity": activity, "findings": findings,
             "counts": {name: db.execute(f"SELECT count(*) FROM {name}").fetchone()[0]
                        for name in ("labs", "profiles", "runs", "segments", "observations", "attestations")}}
+
+
+def declared_joints(db):
+    from .assessment import evaluate
+    for row in db.execute("SELECT * FROM joints ORDER BY run"):
+        try:
+            document = parse(row["document"])
+        except (Fault, TypeError, KeyError, ValueError):
+            yield finding("joint", row["run"], "document")
+            continue
+        if hash_of(document) != row["digest"] or document["code"] != row["code"]:
+            yield finding("joint", row["run"], "digest")
+        streams = {item["side"] for item in db.execute(
+            "SELECT side FROM streams WHERE run=?", (row["run"],))}
+        declared = {item["side"] for item in document["sides"] if item["run"] == row["run"]}
+        if streams != declared:
+            yield finding("joint", row["run"], "streams")
+        for item in document["carried"]:
+            if not db.execute("SELECT 1 FROM joints WHERE run=?", (item["run"],)).fetchone():
+                yield finding("joint", row["run"], "carried_scope")
 
 
 def registered(db):
@@ -76,20 +97,29 @@ def indexed_runs(db):
         if (profile["digest"] != row["profile_digest"] or creator["lab"] != row["lab"]
                 or creator["role"] != "operator" or not row["opens"] < row["ends"] < row["submitted"]):
             yield finding("run", code, "authorisation")
+        document = joints.stored(db, code)
         candidates = [result["side"] for result in db.execute("SELECT side FROM streams WHERE run=? ORDER BY side", (code,))]
-        if candidates != ["client", "server"]:
-            yield finding("run", code, "streams")
+        if document is None:
+            if candidates != ["client", "server"]:
+                yield finding("run", code, "streams")
+        else:
+            declared = [item["side"] for item in document["sides"] if item["run"] == code]
+            if sorted(candidates) != sorted(declared):
+                yield finding("run", code, "streams")
         for side in candidates:
-            if side not in ("client", "server"):
+            if document is None and side not in ("client", "server"):
                 yield finding("run", code, "side")
                 continue
-            peer = identity.peer(db, row[side])
-            version = identity.history_key(db, row[side], row[side + "_epoch"])
-            if (not peer or peer["lab"] != row["lab"] or peer["side"] != side
+            collector = (joints.by_side(document)[side]["sensor"] if document else row[side])
+            epoch = joints.by_side(document)[side]["epoch"] if document else row[side + "_epoch"]
+            role = joints.by_side(document)[side]["role"] if document else side
+            peer = identity.peer(db, collector)
+            version = identity.history_key(db, collector, epoch)
+            if (not peer or peer["lab"] != row["lab"] or peer["side"] != role
                     or peer["role"] != "sensor" or not version):
                 yield finding("stream", code, "collector", side=side)
             else:
-                yield from reconstruct(db, row, side, version)
+                yield from reconstruct(db, row, side, version, document)
         durable = evaluate.frozen_items(db, code)
         if row["state"] == "frozen":
             if row["frozen"] is None or durable != evaluate.findings(db, row):
@@ -98,8 +128,10 @@ def indexed_runs(db):
             yield finding("run", code, "state")
 
 
-def reconstruct(db, run, side, version):
+def reconstruct(db, run, side, version, document=None):
     code = run["code"]
+    sensor = joints.by_side(document)[side]["sensor"] if document else run[side]
+    epoch = joints.by_side(document)[side]["epoch"] if document else run[side + "_epoch"]
     continuous, tip, closed, latest = 1, ZERO, False, None
     facts = {}
     rows = db.execute("SELECT * FROM segments WHERE run=? AND side=? ORDER BY sequence", (code, side))
@@ -109,8 +141,8 @@ def reconstruct(db, run, side, version):
         seq = saved["sequence"]
         taken = messages.stamp(meta)
         if (meta["run"] != code or meta["side"] != side or meta["sequence"] != seq
-                or meta["challenge"] != run["challenge"] or meta["sensor"] != run[side]
-                or meta["epoch"] != run[side + "_epoch"] or hash_of(raw) != saved["digest"]
+                or meta["challenge"] != run["challenge"] or meta["sensor"] != sensor
+                or meta["epoch"] != epoch or hash_of(raw) != saved["digest"]
                 or not messages.verify(version["key"], raw)):
             yield finding("segment", code, "proof", side=side, sequence=seq)
         allowed = run["opens"] <= taken <= saved["arrived"] < run["submitted"] and taken <= run["ends"]
@@ -161,13 +193,16 @@ def alternatives(db):
         meta = messages.parse_bundle(raw)["body"]
         code, side, sequence = saved["run"], saved["side"], saved["sequence"]
         run = runs.get(db, code)
-        version = identity.history_key(db, run[side], run[side + "_epoch"])
+        document = joints.stored(db, code)
+        collector = joints.by_side(document)[side]["sensor"] if document else run[side]
+        epoch = joints.by_side(document)[side]["epoch"] if document else run[side + "_epoch"]
+        version = identity.history_key(db, collector, epoch)
         incident = db.execute(
             """SELECT 1 FROM incidents WHERE run=? AND side=? AND sequence=? AND evidence=?
                AND kind='sequence_conflict'""", (code, side, sequence, saved["digest"]),
         ).fetchone()
         if (not incident or not version or meta["run"] != code or meta["side"] != side
                 or meta["sequence"] != sequence or meta["challenge"] != run["challenge"]
-                or meta["sensor"] != run[side] or meta["epoch"] != run[side + "_epoch"]
+                or meta["sensor"] != collector or meta["epoch"] != epoch
                 or not messages.verify(version["key"], raw) or hash_of(raw) != saved["digest"]):
             yield finding("segment", code, "alternative", side=side, sequence=sequence)

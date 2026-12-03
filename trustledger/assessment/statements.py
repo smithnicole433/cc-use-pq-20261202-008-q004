@@ -1,7 +1,7 @@
 """独立审阅人签发可核对的互认结论并保留撤回历史。"""
 
 from ..identity import need
-from ..intake import runs
+from ..intake import joints, runs
 from ..values import MAX_COUNTER, canonical, digest, hash_of, ident, mac, number, parse, same, shape, stop, text, unavailable
 from . import evaluate, profiles
 
@@ -23,10 +23,10 @@ def verdicts(doc, findings):
     controls = profiles.rules(doc)
     values = []
     for finding in findings:
-        specimen = finding["specimen"]
+        scope = finding.get("hop") or finding.get("path") or finding["specimen"]
         for judgement in finding["controls"]:
             control = judgement["control"]
-            values.append({"case": specimen, "control": control, "rule": hash_of(controls[control]),
+            values.append({"case": scope, "control": control, "rule": hash_of(controls[control]),
                            "state": judgement["state"], "reason": judgement["reason"]})
     return values
 
@@ -41,7 +41,9 @@ def payload(db, run, reviewer, number, at):
             "revision": doc["revision"], "reviewer": reviewer, "signed_at": at,
             "summary": evaluate.summarise(entries, waves), "streams_complete": all(
                 row["closed"] and not row["staged"] for row in waves.values()
-            ), "findings_digest": hash_of(entries), "coverage_digest": hash_of(waves), "checks": measures}
+            ), "findings_digest": hash_of(entries), "coverage_digest": hash_of(waves), "checks": measures,
+            "joint": bool(joints.stored(db, run["code"])),
+            "paths": evaluate.explain(entries) if joints.stored(db, run["code"]) else None}
 
 
 def issue(db, person, at, raw, audit):

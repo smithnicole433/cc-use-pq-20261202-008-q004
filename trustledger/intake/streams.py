@@ -3,7 +3,7 @@
 from ..assessment.profiles import cases
 from ..identity import need
 from ..values import canonical, hash_of, number, parse, shape, stop, unavailable
-from . import messages, runs
+from . import joints, messages, runs
 
 MAX_AHEAD = 12
 FORKS = {"sequence_conflict", "predecessor", "after_final", "specimen_repeated", "time_order"}
@@ -17,8 +17,37 @@ def stored(db, run, side, number):
     return db.execute("SELECT * FROM segments WHERE run=? AND side=? AND sequence=?", (run, side, number)).fetchone()
 
 
-def assigned(row, person, side, epoch):
-    return person.side == side and person.code == row[side] and person.epoch == row[side + "_epoch"] == epoch
+def sensor_for(db, row, side):
+    document = joints.stored(db, row["code"])
+    if document is not None:
+        return joints.by_side(document)[side]["sensor"]
+    return row[side]
+
+
+def assigned(db, row, person, side, epoch):
+    document = joints.stored(db, row["code"])
+    if document is None:
+        return (person.side == side and person.code == row[side]
+                and person.epoch == row[side + "_epoch"] == epoch)
+    chosen = joints.side_for_sensor(document, person)
+    return chosen["side"] == side and chosen["epoch"] == epoch and person.epoch == epoch
+
+
+def joint_observation(db, row, side, item):
+    """网关两侧各自的观察须携带同一次转接的摘要，平台才能核对对应关系。"""
+    document = joints.stored(db, row["code"])
+    if document is None:
+        if side not in ("client", "server"):
+            stop("joint", "未声明联测的运行只有客户侧和服务侧两条流")
+        if "transit" in item:
+            stop("segment", "未声明联测的运行不接受转接摘要")
+        return
+    if side not in joints.by_side(document):
+        stop("joint", "观察侧未在联测声明中登记")
+    if joints.adjacent_transits(document, side) and "transit" not in item:
+        stop("segment", "承担转接的观察侧须提交转接摘要")
+    if not joints.adjacent_transits(document, side) and "transit" in item:
+        stop("segment", "只有承担转接的观察侧才提交转接摘要")
 
 
 def incident(db, at, row, side, sequence, kind, evidence, audit):
@@ -27,10 +56,10 @@ def incident(db, at, row, side, sequence, kind, evidence, audit):
         "INSERT OR IGNORE INTO incidents(run,side,sequence,kind,evidence,arrived) VALUES(?,?,?,?,?,?)", args,
     )
     if record.rowcount:
-        audit.record(db, at, row["lab"], row[side], "stream_incident", row["code"],
+        audit.record(db, at, row["lab"], sensor_for(db, row, side), "stream_incident", row["code"],
                      {"side": side, "sequence": sequence, "kind": kind, "evidence": evidence})
     if kind in FORKS:
-        runs.hold(db, row, at, row[side], "evidence_" + kind, audit)
+        runs.hold(db, row, at, sensor_for(db, row, side), "evidence_" + kind, audit)
 
 
 def ingest(db, person, at, raw, audit):
@@ -39,9 +68,10 @@ def ingest(db, person, at, raw, audit):
     meta = raw["body"]
     row = runs.scoped(db, person, meta["run"])
     side, sequence = meta["side"], meta["sequence"]
-    if not assigned(row, person, side, meta["epoch"]) or meta["sensor"] != person.code:
+    if not assigned(db, row, person, side, meta["epoch"]) or meta["sensor"] != person.code:
         unavailable()
     key = db.execute("SELECT key FROM principals WHERE code=?", (person.code,)).fetchone()[0]
+    owner = sensor_for(db, row, side)
     if not messages.verify(key, raw) or meta["challenge"] != row["challenge"]:
         stop("evidence_proof", "送审片段未通过来源核对")
     proof = hash_of(raw)
@@ -56,6 +86,7 @@ def ingest(db, person, at, raw, audit):
     ):
         stop("capture_window", "观测或结束标记不在该次采集窗口")
     if "observation" in meta:
+        joint_observation(db, row, side, meta["observation"])
         known = cases(runs.profile_document(db, row))
         if meta["observation"]["specimen"] not in known:
             stop("specimen", "该运行未计划此场景")
@@ -139,7 +170,7 @@ def accept(db, run, side, state, packet, meta, at, audit):
     db.execute("UPDATE segments SET state='accepted' WHERE run=? AND side=? AND sequence=?", (code, side, counter))
     db.execute("UPDATE streams SET next=?,head=?,last_at=?,closed=? WHERE run=? AND side=?",
                (counter + 1, packet["digest"], messages.stamp(meta), int(final), code, side))
-    audit.record(db, at, run["lab"], run[side], "segment_accepted", code,
+    audit.record(db, at, run["lab"], sensor_for(db, run, side), "segment_accepted", code,
                  {"side": side, "sequence": counter, "digest": packet["digest"], "final": final})
 
 

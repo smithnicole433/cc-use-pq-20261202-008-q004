@@ -1,7 +1,7 @@
 """按实验室签出冻结结论目录和特定运行的审阅证据包。"""
 
 from ..identity import need
-from ..intake import runs
+from ..intake import joints, runs
 from ..values import MAX_COUNTER, digest, hash_of, ident, mac, number, parse, same, shape, stop
 from . import evaluate, statements
 
@@ -57,6 +57,8 @@ def dossier_data(db, row, with_statement):
         "format": 1, "lab": row["lab"], "run": row["code"], "frozen": row["frozen"],
         "profile": row["profile"], "profile_digest": row["profile_digest"],
         "collection": stream, "findings": findings, "summary": evaluate.summarise(findings, stream),
+        "joint": joints.stored(db, row["code"])["code"] if joints.stored(db, row["code"]) else None,
+        "paths": evaluate.explain(findings) if joints.stored(db, row["code"]) else None,
         "statement_digest": hash_of(statements.pull(published)) if with_statement and published else None,
     }
 
@@ -74,7 +76,8 @@ def detail(db, person, at, raw, audit):
 def dossier_check(db, key, raw):
     shape(raw, ("dossier", "signature"))
     value = shape(raw["dossier"], ("format", "lab", "run", "frozen", "profile", "profile_digest",
-                                 "collection", "findings", "summary", "statement_digest"))
+                                 "collection", "findings", "summary", "statement_digest",
+                                 "joint", "paths"))
     if not same(mac(key, value, "dossier-detail"), raw["signature"]):
         return {"valid": False, "reason": "signature"}
     row = runs.get(db, value["run"])

@@ -1,7 +1,7 @@
 """核对数据库拼接的状态和审计链的冻结决定。"""
 
 from .assessment import evaluate
-from .intake import runs
+from .intake import joints, runs
 from .values import hash_of, parse
 
 CRITICAL = {"run_started", "run_held", "run_frozen", "run_cancelled", "segment_accepted",
@@ -44,6 +44,10 @@ def check_runs(db, events):
             event = events.pop(key + ("run_cancelled",), None) if cancelled else held
             if not event or event[1].get("reason") != row["hold_reason"]:
                 yield issue(row["code"], "run_pause")
+        elif row["state"] == "frozen" and row["hold_reason"]:
+            held = events.pop(key + ("run_held",), None)
+            if not held or held[1].get("reason") != row["hold_reason"]:
+                yield issue(row["code"], "run_pause")
         if row["state"] == "frozen":
             event = events.pop(key + ("run_frozen",), None)
             items = evaluate.frozen_items(db, row["code"])
@@ -52,9 +56,11 @@ def check_runs(db, events):
                         "heads": {k: v["head"] for k, v in streams.items()}}
             if not event or event[0]["at"] != row["frozen"] or event[1] != expected:
                 yield issue(row["code"], "run_frozen")
+        document = joints.stored(db, row["code"])
         for saved in db.execute("SELECT * FROM segments WHERE run=? AND state='accepted'", (row["code"],)):
             event = events.pop(key + ("segment_accepted", saved["side"], saved["sequence"]), None)
-            if not event or event[1].get("digest") != saved["digest"] or event[0]["actor"] != row[saved["side"]]:
+            owner = joints.by_side(document)[saved["side"]]["sensor"] if document else row[saved["side"]]
+            if not event or event[1].get("digest") != saved["digest"] or event[0]["actor"] != owner:
                 yield issue(row["code"], "segment_accepted")
 
 

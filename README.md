@@ -23,13 +23,19 @@ python3 -m compileall -q trustledger tests
 | 参与者 | 操作 |
 | --- | --- |
 | 审阅人 | `freeze-profile` 登记一版口径，`retire-profile` 停止用于新运行，`profile-delta` 核对可比范围 |
-| 运行经办人 | `start-run` 锁定所用口径及精确的采端代次，`pending` 查看缺口，`freeze-run` 形成冻结判断，`rerun` 形成有独立来源的新计划 |
-| 采端 | `collector-manifest` 取得单侧清单，`package` 生成签章 JSONL，再由 `ledger import` 逐行办理。相同片段可用新信封重新送审 |
+| 运行经办人 | `start-run` 锁定所用口径及精确的采端代次（联测时写明 `joint`），`pending` 查看缺口，`freeze-run` 形成冻结判断，`joint-report` 解释路径缺口，`rerun` 形成有独立来源的新计划 |
+| 采端 | `collector-manifest` 取得单侧清单（联测时附带本侧跳与转接编号），`package` 生成签章 JSONL，再由 `ledger import` 逐行办理。相同片段可用新信封重新送审 |
 | 核查人 | `coverage-map` 查看已证实和待补序号，`open-incident` 受理隔离，`review-incident` 查看原始冲突摘要，`conclude-incident` 固化处理意见 |
 | 审阅人 | `issue-statement` 独立确认冻结摘要，`compare` 对照两家结论，`offer-recognition` 发起，`decide-recognition` 由对方选择同意范围或退回，`withdraw-statement` 撤回 |
 
-采端观察包含 `specimen`、`connection`、`at`、`transcript` 和 `facts`。两侧具有相同的会话与公开摘要标识并在允许时差内时，平台才将其配对。版本、套件、应用协议和续接方式需要两侧一致。对端信任和名称验证以客户端观察为依据，并要求同一会话存在服务器侧证据。所有规则均基于声明的合成口径，当前可用的控制项见 `assessment/profiles.py`。
+采端观察包含 `specimen`、`connection`、`at`、`transcript`、`facts`，以及联测跳所需的可选 `transit`。两侧具有相同的会话与公开摘要标识并在允许时差内时，平台才将其配对。版本、套件、应用协议和续接方式需要两侧一致。对端信任和名称验证以客户端观察为依据，并要求同一会话存在服务器侧证据。所有规则均基于声明的合成口径，当前可用的控制项见 `assessment/profiles.py`。
 
 最终片段提供其前置摘要和结束时刻。认证通过的并发分叉会停止该次运行继续归档。重新采集产生独立运行编号与挑战，历史证据不会被替换。双方链路都完整且每项通过时，才给出整项符合；确证失败和证据不足分别标示。相同控制定义与场景编号才参与对照。部分互认可以只采信共同确认的一组控制结果。
+
+## 联测
+
+`start-run` 的 `joint` 正文声明一项端到端联测：`hops` 是本次试验必须经过的跳，`sides` 把经认证的采端绑定到某一跳的客户侧或服务侧，`paths` 说明完整的跳序列与相邻跳之间的 `transits`。网关提供的两个独立侧面必须分别绑定到不同采端，并在观察中以同一 `transit` 编号证明属同一次转接；两侧不同即视为该转接未被证实。未重新采集的跳用 `carried` 指明沿用的原运行，`collect` 列出本次实际采集的跳。
+
+`freeze-run` 逐跳给出结论，再对每条路径分别汇总。某一跳的签章冲突只阻断经过该跳的路径，其他已证实或仍可核对的跳不受影响；尚不能证明整条路径时，`joint-report` 说明缺失的是哪一跳、哪个转接未被证实，以及重测后仍可采用哪部分证据。两家实验室可用 `compare` 与互认办理对齐一条共有的跳或完整路径。
 
 `export-dossier`、`export-index` 和 `export-history` 生成参与机构限域导出，`ledger verify` 核对固定范围。 `ledger inspect` 从保存的序段重建证据并核对签章、索引与审计链。`ledger backup` 制作受保护的 SQLite 副本，`verify-backup` 验证文件与原检查点是否匹配。

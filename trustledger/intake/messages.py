@@ -7,19 +7,21 @@ MAX_SEQUENCE = 64
 FIELDS = {"version", "cipher", "peer-trust", "service-name", "application", "resumption"}
 
 
-def observation(raw):
-    shape(raw, ("specimen", "connection", "at", "transcript", "facts"))
+def observation(raw, joint=False):
+    shape(raw, ("specimen", "connection", "at", "transcript", "facts"), ("transit",))
     ident(raw["specimen"], "场景")
     number(raw["at"], "采集时刻")
     digest(raw["connection"])
     digest(raw["transcript"])
+    if "transit" in raw:
+        ident(raw["transit"], "转接")
     facts = shape(raw["facts"], optional=FIELDS)
     for rule, val in facts.items():
         option(val, VALUES[rule], rule)
     return raw
 
 
-def bundle(key, run, sensor, side, epoch, challenge, sequence, previous, *, item=None, final_at=None):
+def bundle(key, run, sensor, side, epoch, challenge, sequence, previous, *, item=None, final_at=None, joint=False):
     if (item is None) == (final_at is None):
         raise ValueError("须提供握手观察或结束时刻之一")
     raw = {"format": 1, "run": run, "sensor": sensor, "side": side, "epoch": epoch,
@@ -35,7 +37,7 @@ def parse_bundle(raw):
     number(body["format"], "格式版本", 1, 1)
     ident(body["run"], "运行")
     ident(body["sensor"], "采端")
-    option(body["side"], {"client", "server"}, "采端位置")
+    ident(body["side"], "采端位置")
     number(body["epoch"], "采端代次", 1)
     number(body["sequence"], "传输序号", 1, MAX_SEQUENCE)
     digest(body["challenge"])

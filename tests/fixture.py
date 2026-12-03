@@ -22,9 +22,10 @@ class Bench(unittest.TestCase):
         self.add_lab("east")
         self.add_lab("west")
 
-    def add_lab(self, lab):
+    def add_lab(self, lab, sensors=None):
         self.desk.register_lab({"lab": lab, "title": "合成实验室 " + lab})
-        for role, side in (("operator", None), ("auditor", None), ("sensor", "client"), ("sensor", "server")):
+        selected = sensors or (("sensor", "client"), ("sensor", "server"))
+        for role, side in (("operator", None), ("auditor", None)) + tuple(selected):
             code = lab + "-" + (side or role)
             key = bytes([len(self.keys) + 1]) * 32
             self.keys[code] = key
@@ -32,6 +33,13 @@ class Bench(unittest.TestCase):
             if side:
                 value["side"] = side
             self.desk.register_actor(value)
+
+    def add_sensor(self, lab, code, side):
+        key = bytes([len(self.keys) + 1]) * 32
+        self.keys[code] = key
+        self.desk.register_actor({"actor": code, "lab": lab, "role": "sensor", "side": side,
+                                  "material": key_text(key)})
+        return code
 
     def message(self, actor, operation, body, request=None):
         return identity.build_request(self.keys[actor], actor, self.now,
@@ -64,10 +72,13 @@ class Bench(unittest.TestCase):
             "opens": self.now, "ends": self.now + 100,
         })
 
-    def observation(self, lab, at=None, version="tls13", trust="verified"):
-        return {"specimen": "s01", "connection": hash_of(lab + "-connection"),
-                "transcript": hash_of(lab + "-transcript"), "at": self.now if at is None else at,
-                "facts": {"version": version, "peer-trust": trust, "service-name": "matched"}}
+    def observation(self, lab, at=None, version="tls13", trust="verified", transit=None):
+        value = {"specimen": "s01", "connection": hash_of(lab + "-connection"),
+                 "transcript": hash_of(lab + "-transcript"), "at": self.now if at is None else at,
+                 "facts": {"version": version, "peer-trust": trust, "service-name": "matched"}}
+        if transit:
+            value["transit"] = transit
+        return value
 
     def run_row(self, code):
         with self.db.transaction() as db:

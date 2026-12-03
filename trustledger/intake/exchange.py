@@ -25,6 +25,10 @@ def notices(key, person, manifest, readings, seal_at, *, sequence=1, previous=ZE
     capacity = messages.MAX_SEQUENCE - sequence + 1
     if len(staged) + int(seal_at is not None) > capacity:
         stop("sequence_overflow", "已超过本次运行允许的最大序号")
+    if manifest.get("transit"):
+        for reading in staged:
+            if reading.get("transit") != manifest["transit"]:
+                stop("transit", "观察的转接摘要与采集清单不相符")
     for reading in staged:
         item = messages.observation(reading)
         stamp = item["at"]

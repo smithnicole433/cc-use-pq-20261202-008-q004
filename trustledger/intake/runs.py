@@ -18,9 +18,18 @@ def scoped(db, person, code):
     row = get(db, code)
     if not row or row["lab"] != person.lab:
         unavailable()
-    if person.role == "sensor" and person.code not in (row["client"], row["server"]):
+    if person.role == "sensor" and not assigned(db, person, row):
         unavailable()
     return row
+
+
+def assigned(db, person, row):
+    from . import joints
+    document = joints.stored(db, row["code"])
+    if document is None:
+        return person.code in (row["client"], row["server"])
+    return any(item["sensor"] == person.code and item["role"] == person.side
+               and item["run"] == row["code"] for item in document["sides"])
 
 
 def selected_sensor(db, lab, code, side):
@@ -30,17 +39,40 @@ def selected_sensor(db, lab, code, side):
     return other
 
 
+def changed_for(db, code, lab):
+    """采端轮换只应影响由它承担实际采集的那些运行。"""
+    from . import joints
+    found = []
+    for row in db.execute("SELECT * FROM runs WHERE lab=? AND state='open' ORDER BY code", (lab,)):
+        document = joints.stored(db, row["code"])
+        if document is None:
+            if code in (row["client"], row["server"]):
+                found.append(row)
+        elif any(item["sensor"] == code and item["run"] == row["code"] for item in document["sides"]):
+            found.append(row)
+    return found
+
+
 def start(db, person, at, raw, audit):
+    from . import joints
     need(person, "operator")
-    shape(raw, ("run", "profile", "title", "client", "server", "opens", "ends"))
+    shape(raw, ("run", "profile", "title", "opens", "ends"), ("client", "server", "joint"))
     code = ident(raw["run"], "运行")
     selected = profiles.by_code(db, raw["profile"])
     if not selected or selected["retired"] is not None:
         stop("profile", "只能为尚未退役的口径创建新运行")
     if get(db, code):
         stop("run_exists", "已有该编号的运行")
-    client = selected_sensor(db, person.lab, raw["client"], "client")
-    server = selected_sensor(db, person.lab, raw["server"], "server")
+    joint = joints.normalise(db, person.lab, raw["joint"], code) if "joint" in raw else None
+    if joint:
+        anchor = joints.anchors(joint)
+        client = selected_sensor(db, person.lab, anchor["client"], "client")
+        server = selected_sensor(db, person.lab, anchor["server"], "server")
+    else:
+        if "client" not in raw or "server" not in raw:
+            stop("fields", "非联测运行须指定首尾采端")
+        client = selected_sensor(db, person.lab, raw["client"], "client")
+        server = selected_sensor(db, person.lab, raw["server"], "server")
     opens = number(raw["opens"], "采集开始", at, at + MAX_DURATION)
     ends = number(raw["ends"], "采集结束", opens + 1, opens + MAX_DURATION)
     cutoff = ends + SUBMISSION_GRACE
@@ -53,7 +85,11 @@ def start(db, person, at, raw, audit):
         (code, person.lab, person.code, selected["code"], selected["digest"], label,
          client["code"], client["epoch"], server["code"], server["epoch"], opens, ends, cutoff, challenge),
     )
-    db.executemany("INSERT INTO streams(run,side,head) VALUES(?,?,?)", ((code, name, ZERO) for name in ("client","server")))
+    names = [item["side"] for item in joint["sides"] if item["hop"] in joint["collect"]] if joint else ["client", "server"]
+    db.executemany("INSERT INTO streams(run,side,head) VALUES(?,?,?)",
+                   ((code, name, ZERO) for name in names))
+    if joint:
+        joints.store(db, code, joint)
     audit.record(db, at, person.lab, person.code, "run_started", code,
                  {"profile": selected["code"], "opens": opens, "ends": ends, "cutoff": cutoff})
     return view(db, person, at, {"run": code}, audit)
@@ -75,26 +111,47 @@ def stream_status(db, run):
 
 
 def view(db, person, at, raw, audit):
+    from . import joints
     shape(raw, ("run",))
     row = scoped(db, person, raw["run"])
     retained = ("code", "lab", "profile", "profile_digest", "title", "opens", "ends", "submitted", "frozen", "hold_reason")
     answer = {name: row[name] for name in retained}
     status = stream_status(db, row["code"])
+    document = joints.stored(db, row["code"])
     if person.role == "sensor":
-        status = {person.side: status[person.side]}
+        if document:
+            chosen = joints.side_for_sensor(document, person)["side"]
+        else:
+            chosen = person.side
+        status = {chosen: status[chosen]}
     else:
         answer |= {"client": row["client"], "client_epoch": row["client_epoch"],
                    "server": row["server"], "server_epoch": row["server_epoch"]}
-    return answer | {"status": phase(row, at), "streams": status, "challenge": row["challenge"]}
+    answer |= {"status": phase(row, at), "streams": status, "challenge": row["challenge"]}
+    if document:
+        answer |= {"joint": joints.digest_of(document)}
+    return answer
 
 
 def list_runs(db, person, at, raw, audit):
+    from . import joints
     shape(raw, optional=("after", "limit", "status", "profile"))
     after, size = page(raw)
     expressions, args = ["lab=?", "code>?"], [person.lab, after]
     if person.role == "sensor":
-        expressions.append("(client=? OR server=?)")
-        args.extend((person.code, person.code))
+        mine = []
+        for row in db.execute("SELECT code FROM runs WHERE lab=? AND code>? ORDER BY code", (person.lab, after)):
+            document = joints.stored(db, row["code"])
+            if document is None:
+                candidate = db.execute("SELECT client,server FROM runs WHERE code=?", (row["code"],)).fetchone()
+                chosen = person.code in (candidate["client"], candidate["server"])
+            else:
+                chosen = any(item["sensor"] == person.code and item["role"] == person.side
+                             and item["run"] == row["code"] for item in document["sides"])
+            if chosen:
+                mine.append(row["code"])
+        expressions.append("code IN ({})".format(",".join("?" * len(mine)) or "NULL"))
+        args.extend(mine)
     if "status" in raw:
         wanted = option(raw["status"], {"open", "awaiting_freeze", "held", "frozen", "cancelled"}, "阶段")
         if wanted in {"open", "awaiting_freeze"}:
@@ -122,9 +179,9 @@ def hold(db, row, at, who, reason, audit):
     return True
 
 
-def invalidate_sensor(db, code, at, audit):
-    rows = db.execute("SELECT * FROM runs WHERE state='open' AND (client=? OR server=?) ORDER BY code", (code, code)).fetchall()
-    return [row["code"] for row in rows if hold(db, row, at, "registry", "collector_changed", audit)]
+def invalidate_sensor(db, code, at, audit, lab):
+    return [row["code"] for row in changed_for(db, code, lab)
+            if hold(db, row, at, "registry", "collector_changed", audit)]
 
 
 def cancel(db, person, at, raw, audit):

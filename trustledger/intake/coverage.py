@@ -2,7 +2,7 @@
 
 from ..identity import need
 from ..values import parse, shape, stop
-from . import messages, runs
+from . import joints, messages, runs
 
 
 def gaps(state, records):
@@ -45,22 +45,40 @@ def describe(db, person, at, raw, audit):
     shape(raw, ("run",))
     row = runs.scoped(db, person, raw["run"])
     available = runs.stream_status(db, row["code"])
+    document = joints.stored(db, row["code"])
     if person.role == "sensor":
-        available = {person.side: available[person.side]}
-    return {"run": row["code"], "cutoff": row["submitted"], "status": runs.phase(row, at),
-            "sides": {side: map_stream(db, row["code"], side, state) for side, state in available.items()}}
+        chosen = joints.side_for_sensor(document, person)["side"] if document else person.side
+        available = {chosen: available[chosen]}
+    answer = {"run": row["code"], "cutoff": row["submitted"], "status": runs.phase(row, at),
+              "sides": {side: map_stream(db, row["code"], side, state) for side, state in available.items()}}
+    if document:
+        answer |= {"hops": [{"hop": hop["code"], "label": hop["label"], "required": hop["required"],
+                            "collected": hop["code"] in document["collect"],
+                            "carried_from": joints.carried_run(document, hop["code"]),
+                            "sides": joints.hop_sides(document, hop["code"])} for hop in document["hops"]],
+                   "paths": document["paths"]}
+    return answer
 
 
 def transfer_manifest(db, person, at, raw, audit):
     need(person, "sensor")
     shape(raw, ("run",))
     row = runs.scoped(db, person, raw["run"])
-    side = person.side
-    if person.epoch != row[side + "_epoch"]:
+    document = joints.stored(db, row["code"])
+    side = joints.side_for_sensor(document, person)["side"] if document else person.side
+    expected = joints.by_side(document)[side]["epoch"] if document else row[side + "_epoch"]
+    if person.epoch != expected:
         stop("collector_changed", "此采端已轮换，不能用新代次生成旧运行的继续资料")
     available = runs.stream_status(db, row["code"])
     state = available[side]
-    return {"code": row["code"], "side": side, "actor": person.code, "epoch": person.epoch,
-            "profile_digest": row["profile_digest"], "opens": row["opens"], "ends": row["ends"],
-            "submit_before": row["submitted"], "challenge": row["challenge"],
-            "streams": {side: state}, "paused": row["state"] != "open" or at >= row["submitted"]}
+    neighbour = None
+    if document:
+        edges = joints.adjacent_transits(document, side)
+        neighbour = edges[0]["transit"] if edges else None
+    answer = {"code": row["code"], "side": side, "actor": person.code, "epoch": person.epoch,
+              "profile_digest": row["profile_digest"], "opens": row["opens"], "ends": row["ends"],
+              "submit_before": row["submitted"], "challenge": row["challenge"],
+              "streams": {side: state}, "paused": row["state"] != "open" or at >= row["submitted"]}
+    if document:
+        answer |= {"hop": joints.by_side(document)[side]["hop"], "transit": neighbour}
+    return answer

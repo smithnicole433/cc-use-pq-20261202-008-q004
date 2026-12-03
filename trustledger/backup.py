@@ -34,7 +34,7 @@ def report(path, audit):
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA trusted_schema=OFF")
             db.execute("PRAGMA query_only=ON")
-            if db.execute("PRAGMA user_version").fetchone()[0] != VERSION:
+            if db.execute("PRAGMA user_version").fetchone()[0] not in {VERSION, VERSION - 1}:
                 stop("schema", "副本结构不受支持")
             checked = integrity.inspect(db, audit)
     except sqlite3.Error:
